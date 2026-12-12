@@ -100,8 +100,9 @@ jobs:
         if: always() && steps.suite.outcome != 'skipped'
         run: |
           docstrfmt --check --preserve-adornments docs/changelog.rst
-      - name: Run the repository type checks with the isolated typing group
+      - name: Run the upstream type check through its project task runner
         if: always() && steps.suite.outcome != 'skipped'
         run: |
-          uv sync --locked --only-group typing
-          mypy --show-column-numbers --no-error-summary .
+          uv tool install "poethepoet>=0.26,<0.47.0"
+          poe install --only-group typing
+          poe check-types --show-column-numbers --no-error-summary .
