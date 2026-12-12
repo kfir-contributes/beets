@@ -18,21 +18,23 @@ jobs:
       UV_CONCURRENT_BUILDS: '2'
       UV_CONCURRENT_INSTALLS: '2'
       BASE: 53172a1e2ba1b4d9d038b5dc47cbbc7a947af0d7
-      PATCH: df2a5a2e3f2666ba38c9197323fa4e45c4bb52ed
+      PREVIOUS: df2a5a2e3f2666ba38c9197323fa4e45c4bb52ed
+      PATCH: a3d1085a9b23d3397c0c06972213f99186ba1a65
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.PATCH }}
-          fetch-depth: 2
+          fetch-depth: 3
           persist-credentials: false
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: '3.11'
           enable-cache: false
-      - name: Check the two revisions and install media tools
+      - name: Check the three revisions and install media tools
         run: |
           test "$(git rev-parse HEAD)" = "$PATCH"
-          test "$(git rev-parse HEAD^)" = "$BASE"
+          test "$(git rev-parse HEAD^)" = "$PREVIOUS"
+          test "$(git rev-parse HEAD^^)" = "$BASE"
           git diff --check "$BASE" "$PATCH"
           git diff --stat "$BASE" "$PATCH"
           sudo apt-get -qq update
@@ -54,11 +56,11 @@ jobs:
             --extra autobpm --extra discogs --extra embedart --extra import --extra lyrics \
             --extra replaygain --extra reflink --extra fetchart --extra chroma --extra sonosupdate
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: Prove the four new regression tests fail on the original model
+      - name: Check all six regressions against the original models
         run: |
-          git restore --source="$BASE" -- beets/library/models.py
+          git restore --source="$BASE" -- beets/dbcore/db.py beets/library/models.py
           if pytest -p no:cov -n0 -q --randomly-seed=4944 --tb=short \
-            test/test_library.py::TestGetSet -k album_fallback_after; then
+            test/test_library.py -k 'album_fallback_after or album_change_during_path_formatting'; then
             echo "Expected the old model to fail"
             exit 1
           else
@@ -67,7 +69,7 @@ jobs:
           python - <<'PY'
           from xml.etree import ElementTree
           cases = ElementTree.parse('.reports/pytest.xml').findall('.//testcase')
-          assert len(cases) == 4
+          assert len(cases) == 6
           for case in cases:
               name = case.attrib['name']
               failure = case.find('failure')
@@ -76,13 +78,15 @@ jobs:
               print(name, message)
               if 'removal' in name or '[True]' in name:
                   assert 'No matching Album found' in message
+              elif 'album_change_during_path_formatting' in name:
+                  assert 'Live' in message and 'Record' in message
               else:
                   assert 'old' in message
           PY
-          git restore --source="$PATCH" -- beets/library/models.py
+          git restore --source="$PATCH" -- beets/dbcore/db.py beets/library/models.py
           git diff --exit-code
-      - name: Run both the existing fallback test and all four regressions
-        run: pytest -p no:cov -n0 -v --randomly-seed=4944 test/test_library.py::TestGetSet -k album_fallback
+      - name: Exercise template rendering, cache invalidation and fallback on the patch
+        run: pytest -p no:cov -n0 -v --randomly-seed=4944 test/test_library.py -k "album_fallback or album_change_during_path_formatting"
       - name: Build the Sphinx inventory required by the release tests
         run: make -C docs html SPHINXOPTS='--fail-on-warning --keep-going -q'
       - name: Run the complete standard suite with two workers
@@ -95,7 +99,7 @@ jobs:
         if: always() && steps.suite.outcome != 'skipped'
         run: |
           ruff format --check --diff
-          ruff check beets/library/models.py test/test_library.py
+          ruff check beets/dbcore/db.py beets/library/models.py test/test_library.py
       - name: Check the changelog
         if: always() && steps.suite.outcome != 'skipped'
         run: |
