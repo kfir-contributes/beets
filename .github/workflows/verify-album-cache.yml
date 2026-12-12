@@ -1,0 +1,107 @@
+name: Verify album membership and cache invalidation
+on:
+  push:
+    branches: [ci/verify-item-album-cache]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      OPENBLAS_NUM_THREADS: '1'
+      OMP_NUM_THREADS: '1'
+      NUMBA_NUM_THREADS: '2'
+      RAYON_NUM_THREADS: '2'
+      UV_CONCURRENT_BUILDS: '2'
+      UV_CONCURRENT_INSTALLS: '2'
+      BASE: 53172a1e2ba1b4d9d038b5dc47cbbc7a947af0d7
+      PATCH: df2a5a2e3f2666ba38c9197323fa4e45c4bb52ed
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ env.PATCH }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          python-version: '3.11'
+          enable-cache: false
+      - name: Check the two revisions and install media tools
+        run: |
+          test "$(git rev-parse HEAD)" = "$PATCH"
+          test "$(git rev-parse HEAD^)" = "$BASE"
+          git diff --check "$BASE" "$PATCH"
+          git diff --stat "$BASE" "$PATCH"
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends bash-completion btrfs-progs \
+            ffmpeg flac gobject-introspection gstreamer1.0-plugins-good imagemagick \
+            libcairo2-dev libgirepository-2.0-dev mp3gain pandoc python3-gst-1.0 unrar
+      - name: Give the file copy tests a filesystem that supports reflinks
+        run: |
+          image="$RUNNER_TEMP/reflink.img"
+          truncate -s 4G "$image"
+          mkfs.btrfs -q "$image"
+          mkdir "$RUNNER_TEMP/reflink"
+          sudo mount -o loop "$image" "$RUNNER_TEMP/reflink"
+          sudo chown "$(id -u):$(id -g)" "$RUNNER_TEMP/reflink"
+          echo "TMPDIR=$RUNNER_TEMP/reflink" >> "$GITHUB_ENV"
+      - name: Install the locked dependency groups and optional plugins used in CI
+        run: |
+          uv sync --locked --group test --group docs --group lint --group release \
+            --extra autobpm --extra discogs --extra embedart --extra import --extra lyrics \
+            --extra replaygain --extra reflink --extra fetchart --extra chroma --extra sonosupdate
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: Prove the four new regression tests fail on the original model
+        run: |
+          git restore --source="$BASE" -- beets/library/models.py
+          if pytest -p no:cov -n0 -q --randomly-seed=4944 --tb=short \
+            test/test_library.py::TestGetSet -k album_fallback_after; then
+            echo "Expected the old model to fail"
+            exit 1
+          else
+            test "$?" -eq 1
+          fi
+          python - <<'PY'
+          from xml.etree import ElementTree
+          cases = ElementTree.parse('.reports/pytest.xml').findall('.//testcase')
+          assert len(cases) == 4
+          for case in cases:
+              name = case.attrib['name']
+              failure = case.find('failure')
+              assert failure is not None, name
+              message = failure.attrib['message']
+              print(name, message)
+              if 'removal' in name or '[True]' in name:
+                  assert 'No matching Album found' in message
+              else:
+                  assert 'old' in message
+          PY
+          git restore --source="$PATCH" -- beets/library/models.py
+          git diff --exit-code
+      - name: Run both the existing fallback test and all four regressions
+        run: pytest -p no:cov -n0 -v --randomly-seed=4944 test/test_library.py::TestGetSet -k album_fallback
+      - name: Build the Sphinx inventory required by the release tests
+        run: make -C docs html SPHINXOPTS='--fail-on-warning --keep-going -q'
+      - name: Run the complete standard suite with two workers
+        id: suite
+        run: |
+          set -o pipefail
+          pytest -p no:cov --randomly-seed=4944 -n2 -q --tb=short | tee "$RUNNER_TEMP/beets.log"
+          tail -n 1 "$RUNNER_TEMP/beets.log" >> "$GITHUB_STEP_SUMMARY"
+      - name: Check Python formatting and lint the changed Python files
+        if: always() && steps.suite.outcome != 'skipped'
+        run: |
+          ruff format --check --diff
+          ruff check beets/library/models.py test/test_library.py
+      - name: Check the changelog
+        if: always() && steps.suite.outcome != 'skipped'
+        run: |
+          docstrfmt --check --preserve-adornments docs/changelog.rst
+      - name: Run the repository type checks with the isolated typing group
+        if: always() && steps.suite.outcome != 'skipped'
+        run: |
+          uv sync --locked --only-group typing
+          mypy --show-column-numbers --no-error-summary .
