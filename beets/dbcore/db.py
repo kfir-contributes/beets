@@ -632,14 +632,13 @@ class Model(ABC, Generic[D]):
 
         self.clear_dirty()
 
-    def load(self) -> None:
-        """Refresh the object's metadata from the library database.
+    def _is_current(self) -> bool:
+        """Whether the model has no local changes and matches the DB revision."""
+        return not self._dirty and self.db.revision == self._revision
 
-        If check_revision is true, the database is only queried loaded when a
-        transaction has been committed since the item was last loaded.
-        """
-        if not self._dirty and self.db.revision == self._revision:
-            # Exit early
+    def load(self) -> None:
+        """Refresh the object's metadata if it or the database has changed."""
+        if self._is_current():
             return
 
         self.__dict__.update(self.get_fresh_from_db().__dict__)

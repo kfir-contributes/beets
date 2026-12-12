@@ -13,7 +13,7 @@ from mediafile import MediaFile, UnreadableFileError
 import beets
 from beets import dbcore, logging, plugins, util
 from beets.dbcore import sort, types
-from beets.dbcore.db import FormattedMapping, NotFoundError
+from beets.dbcore.db import FormattedMapping
 from beets.dbcore.pathutils import normalize_path_for_db
 from beets.util import (
     MoveOperation,
@@ -230,8 +230,16 @@ class FormattedItemMapping(dbcore.db.FormattedMapping):
                         album_keys.append(key)
         return album_keys
 
+    @cached_property
+    def _path_album(self) -> Album | None:
+        # Keep one album for the whole path, even if a duplicate merge
+        # removes it between two fields. The next path gets a new mapping.
+        return self.item._cached_album
+
     @property
     def album(self) -> Album | None:
+        if self.for_path:
+            return self._path_album
         return self.item._cached_album
 
     def _get(self, key: str) -> str:
@@ -798,15 +806,16 @@ class Item(LibModel):
         """
         # Model.load() can replace album_id without going through __setitem__.
         album = self.__album
-        if album is None or album.id != self.album_id:
-            self.__album = self.get_album()
-        else:
-            try:
-                album.load()
-            except NotFoundError:
-                # A duplicate merge can remove the album while we hold it.
-                self.__album = None
-        return self.__album
+        if (
+            album is None
+            or album.id != self.album_id
+            or not album._is_current()
+        ):
+            # Replace the cached object instead of refreshing it in place.
+            # A path in progress may still be using it, even after removal.
+            album = self.get_album()
+            self.__album = album
+        return album
 
     @_cached_album.setter
     def _cached_album(self, album: Album | None) -> None:

@@ -647,6 +647,28 @@ class TestItemFormattedMapping(PytestItemHelper):
         formatted = item_in_db.formatted(for_path=True)
         assert formatted["album"] == "foo"
 
+    @pytest.mark.parametrize("remove", [False, True])
+    def test_album_change_during_path_formatting(self, item_in_db, remove):
+        album = self.lib.add_album([item_in_db])
+        album.albumartist = "Band"
+        album.album = "Record"
+        album.store(inherit=False)
+
+        # An import can change the album between two template fields.
+        path = item_in_db.formatted(for_path=True)
+        assert path["albumartist"] == "Band"
+        if remove:
+            album.remove(with_items=False)
+            expected = item_in_db.album
+        else:
+            album.album = "Live"
+            album.store(inherit=False)
+            expected = "Live"
+
+        # A new path sees the change without altering the one in progress.
+        assert item_in_db.formatted(for_path=True)["album"] == expected
+        assert path["album"] == "Record"
+
     def test_artist_falls_back_to_albumartist(self, item_in_db):
         item_in_db.artist = ""
         formatted = item_in_db.formatted()
