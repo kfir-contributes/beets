@@ -27,6 +27,8 @@ Bug fixes
   Detach stdin from the controlling terminal when running checker commands, so a
   checker can no longer leave the terminal in a modified state (e.g. with input
   echo disabled) after ``beet bad``. :bug:`6750`
+- Avoid reading stale album fields or raising an error when a track changes
+  albums or its old album is removed during import. :bug:`4944`
 
 ..
     For plugin developers

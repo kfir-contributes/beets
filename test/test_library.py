@@ -218,6 +218,49 @@ class TestGetSet(PytestItemHelper):
         assert item_in_db.get("flex", with_album=False) is None
         assert item_in_db.get("flexx") is None
 
+    @pytest.fixture
+    def item_with_cached_album(self, item_in_db):
+        album = self.lib.add_album([item_in_db])
+        album["flex"] = "old"
+        album.store(inherit=False)
+        assert item_in_db["flex"] == "old"
+        return item_in_db, album
+
+    @pytest.mark.parametrize("remove_old", [False, True])
+    def test_album_fallback_after_move(
+        self, item_with_cached_album, remove_old
+    ):
+        item, old = item_with_cached_album
+        # Another copy of the same item moves to a different album.
+        new = self.lib.add_album([self.lib.get_item(item.id)])
+        new["flex"] = "new"
+        new.store(inherit=False)
+        if remove_old:
+            old.remove(with_items=False)
+
+        item.load()
+
+        assert item["flex"] == "new"
+
+    def test_album_fallback_after_detach(self, item_with_cached_album):
+        item, _ = item_with_cached_album
+        other = self.lib.get_item(item.id)
+        other.album_id = None
+        other.store()
+
+        item.load()
+
+        assert item.get("flex") is None
+
+    def test_album_fallback_after_removal(self, item_with_cached_album):
+        item, album = item_with_cached_album
+        album.remove(with_items=False)
+
+        assert "flex" not in item.keys(with_album=True)
+        assert item.get("flex") is None
+        with pytest.raises(KeyError):
+            item["flex"]
+
 
 class TestDestination(PytestItemHelper):
     """Confirm tests handle temporary directory path containing '.'"""

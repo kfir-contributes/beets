@@ -13,7 +13,7 @@ from mediafile import MediaFile, UnreadableFileError
 import beets
 from beets import dbcore, logging, plugins, util
 from beets.dbcore import sort, types
-from beets.dbcore.db import FormattedMapping
+from beets.dbcore.db import FormattedMapping, NotFoundError
 from beets.dbcore.pathutils import normalize_path_for_db
 from beets.util import (
     MoveOperation,
@@ -220,12 +220,12 @@ class FormattedItemMapping(dbcore.db.FormattedMapping):
     @cached_property
     def album_keys(self) -> list[str]:
         album_keys = []
-        if self.album:
+        if album := self.album:
             if isinstance(self.included_keys, list):
                 album_keys = self.included_keys
             else:
                 # Performance note: this triggers a database query.
-                for key in self.album.keys(computed=True):
+                for key in album.keys(computed=True):
                     if key in Album.item_keys or key not in self.item._fields:
                         album_keys.append(key)
         return album_keys
@@ -239,12 +239,13 @@ class FormattedItemMapping(dbcore.db.FormattedMapping):
 
         Raise a KeyError for invalid keys.
         """
-        if self.album and self.for_path and key in self.album_keys:
-            return self._get_formatted(self.album, key)
+        album = self.album
+        if album and self.for_path and key in self.album_keys:
+            return self._get_formatted(album, key)
         if key in self.model_keys:
             return self._get_formatted(self.model, key)
-        if self.album and key in self.album_keys:
-            return self._get_formatted(self.album, key)
+        if album and key in self.album_keys:
+            return self._get_formatted(album, key)
         raise KeyError(key)
 
     def __getitem__(self, key: str) -> str:
@@ -795,10 +796,16 @@ class Item(LibModel):
         DO NOT MODIFY!
         If you want a copy to modify, use :meth:`get_album`.
         """
-        if not self.__album and self._db:
-            self.__album = self._db.get_album(self)
-        elif self.__album:
-            self.__album.load()
+        # Model.load() can replace album_id without going through __setitem__.
+        album = self.__album
+        if album is None or album.id != self.album_id:
+            self.__album = self.get_album()
+        else:
+            try:
+                album.load()
+            except NotFoundError:
+                # A duplicate merge can remove the album while we hold it.
+                self.__album = None
         return self.__album
 
     @_cached_album.setter
@@ -851,8 +858,8 @@ class Item(LibModel):
         try:
             return super().__getitem__(key)
         except KeyError:
-            if self._cached_album:
-                return self._cached_album[key]
+            if album := self._cached_album:
+                return album[key]
             raise
 
     def __repr__(self) -> str:
@@ -872,8 +879,8 @@ class Item(LibModel):
         `with_album` controls whether the album's fields are included.
         """
         keys: set[str] = set(super().keys(computed=computed))
-        if with_album and self._cached_album:
-            keys |= self._cached_album.keys(computed=computed)
+        if with_album and (album := self._cached_album):
+            keys |= album.keys(computed=computed)
 
         return dict.fromkeys(keys).keys()
 
@@ -888,8 +895,8 @@ class Item(LibModel):
         try:
             return self._get(key, default, raise_=with_album)
         except KeyError:
-            if self._cached_album:
-                return self._cached_album.get(key, default)
+            if album := self._cached_album:
+                return album.get(key, default)
             return default
 
     def update(self, values: Mapping[str, Any]) -> None:
